@@ -29,7 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/controllers/external"
-	"sigs.k8s.io/cluster-api/feature"
+	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -72,7 +72,7 @@ func GetConfigOwner(ctx context.Context, c client.Client, obj metav1.Object) (*C
 		},
 	}
 
-	if feature.Gates.Enabled(feature.MachinePool) {
+	if features.Gates.Enabled(features.MachinePool) {
 		allowedGKs = append(allowedGKs, schema.GroupKind{
 			Group: clusterv1.GroupVersion.Group,
 			Kind:  "MachinePool",

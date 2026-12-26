@@ -62,7 +62,7 @@ RUN --mount=type=cache,target=/.cache go test -race -ldflags "${GO_LDFLAGS}" -co
 FROM scratch AS integration-test
 COPY --from=integration-test-build /src/integration.test /integration.test
 
-FROM --platform=${BUILDPLATFORM} alpine:3.24 AS release-build
+FROM --platform=${BUILDPLATFORM} alpine:3.25 AS release-build
 ARG BUILDARCH
 ADD https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv4.1.0/kustomize_v4.1.0_linux_${BUILDARCH}.tar.gz .
 RUN  tar -xf kustomize_v4.1.0_linux_${BUILDARCH}.tar.gz -C /usr/local/bin && rm kustomize_v4.1.0_linux_${BUILDARCH}.tar.gz
