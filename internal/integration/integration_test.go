@@ -147,7 +147,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("ClusterSpec", func(t *testing.T) {
 		t.Parallel()
 
-		for _, talosVersion := range []string{TalosVersion, "v1.13"} {
+		for _, talosVersion := range []string{TalosVersion, "v1.14", "v1.13"} {
 			t.Run(talosVersion, func(t *testing.T) {
 				t.Parallel()
 

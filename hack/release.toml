@@ -36,9 +36,15 @@ conditions are reported again on the next reconciliation.
 """
 
 [notes.Talos]
-    title = "Talos 1.14"
+    title = "Talos 1.15"
     description = """\
-CABPT is now compatible with Talos v1.14.0+.
+CABPT is now compatible with Talos v1.15.0+.
+
+When `talosVersion` is not set, machine configuration is now generated for Talos 1.15.
+Set `talosVersion` explicitly for clusters running older versions of Talos.
+
+New clusters with `talosVersion: v1.15` (or without `talosVersion`) get ECDSA P-384 certificate authorities.
+Existing clusters keep their current certificate authorities.
 """
 
 preface = """\
