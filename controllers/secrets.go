@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	capiv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/collections"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -210,24 +211,47 @@ func (r *TalosConfigReconciler) reconcileClientConfig(ctx context.Context, log l
 		return nil
 	}
 
-	machines, err := collections.GetFilteredMachinesForCluster(ctx, r.Client, scope.Cluster, collections.ControlPlaneMachines(scope.Cluster.Name))
-	if err != nil {
-		return fmt.Errorf("failed getting control plane machines: %w", err)
+	if !scope.Cluster.DeletionTimestamp.IsZero() {
+		// keep the last known endpoints while the cluster is being torn down, as all of its machines are going away
+		return nil
 	}
-
-	var endpoints []string
-
-	for _, machine := range machines {
-		for _, addr := range machine.Status.Addresses {
-			if addr.Type == capiv1.MachineExternalIP || addr.Type == capiv1.MachineInternalIP {
-				endpoints = append(endpoints, addr.Address)
-			}
-		}
-	}
-
-	sort.Strings(endpoints)
 
 	secretBundle, err := r.getSecretsBundle(ctx, scope, false, defaultVersionContract) // version contract doesn't matter, as we're getting the secrets
+	if err != nil {
+		return err
+	}
+
+	// Several control plane TalosConfigs can be reconciled concurrently, and all of them write the same secret.
+	// On conflict, start over with a fresh list of machines, as the other writer might have used an outdated one.
+	return retry.OnError(
+		retry.DefaultBackoff,
+		func(err error) bool {
+			return k8serrors.IsConflict(err) || k8serrors.IsAlreadyExists(err)
+		},
+		func() error {
+			return r.writeClientConfigSecret(ctx, log, scope, secretBundle)
+		},
+	)
+}
+
+// writeClientConfigSecret creates/updates the cluster-wide talosconfig secret with the endpoints of the current control plane machines.
+//
+// It returns a conflict or an already exists error if the secret was concurrently changed.
+func (r *TalosConfigReconciler) writeClientConfigSecret(ctx context.Context, log logr.Logger, scope *TalosConfigScope, secretBundle *secrets.Bundle) error {
+	dataSecretName := scope.Cluster.GetName() + "-talosconfig"
+
+	// Read the secret before listing the machines: this way the update fails with a conflict
+	// if the secret was changed after the machines were listed.
+	configSecret := &corev1.Secret{}
+
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: scope.Cluster.Namespace, Name: dataSecretName}, configSecret)
+	if err != nil && !k8serrors.IsNotFound(err) {
+		return fmt.Errorf("error fetching secret: %w", err)
+	}
+
+	secretExists := err == nil
+
+	endpoints, err := r.controlPlaneEndpoints(ctx, scope.Cluster)
 	if err != nil {
 		return err
 	}
@@ -237,19 +261,9 @@ func (r *TalosConfigReconciler) reconcileClientConfig(ctx context.Context, log l
 		return err
 	}
 
-	// Create or update talosconfig secret
-	dataSecretName := scope.Cluster.GetName() + "-talosconfig"
-
 	log.Info("updating talosconfig", "endpoints", endpoints, "secret", dataSecretName)
 
-	configSecret := &corev1.Secret{}
-
-	err = r.Client.Get(ctx, client.ObjectKey{Namespace: scope.Cluster.Namespace, Name: dataSecretName}, configSecret)
-	if err != nil {
-		if !k8serrors.IsNotFound(err) {
-			return fmt.Errorf("error fetching secret: %w", err)
-		}
-
+	if !secretExists {
 		configSecret = &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: scope.Cluster.Namespace,
@@ -271,11 +285,35 @@ func (r *TalosConfigReconciler) reconcileClientConfig(ctx context.Context, log l
 
 	configSecret.Data["talosconfig"] = []byte(talosConfig)
 
-	err = r.Client.Update(ctx, configSecret)
-	if k8serrors.IsConflict(err) {
-		// ignore conflict errors, probably another reconcile fixed up the endpoints
-		err = nil
+	return r.Client.Update(ctx, configSecret)
+}
+
+// controlPlaneEndpoints returns sorted addresses of the control plane machines of the cluster.
+func (r *TalosConfigReconciler) controlPlaneEndpoints(ctx context.Context, cluster *capiv1.Cluster) ([]string, error) {
+	// Skip machines which are being deleted: once a machine is gone, nothing triggers a reconcile
+	// of the remaining control plane TalosConfigs, so its endpoints would stay in the secret.
+	machines, err := collections.GetFilteredMachinesForCluster(
+		ctx,
+		r.Client,
+		cluster,
+		collections.ControlPlaneMachines(cluster.Name),
+		collections.ActiveMachines,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed getting control plane machines: %w", err)
 	}
 
-	return err
+	var endpoints []string
+
+	for _, machine := range machines {
+		for _, addr := range machine.Status.Addresses {
+			if addr.Type == capiv1.MachineExternalIP || addr.Type == capiv1.MachineInternalIP {
+				endpoints = append(endpoints, addr.Address)
+			}
+		}
+	}
+
+	sort.Strings(endpoints)
+
+	return endpoints, nil
 }

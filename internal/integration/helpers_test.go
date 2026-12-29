@@ -176,6 +176,24 @@ func patchMachineAddress(ctx context.Context, t *testing.T, c client.Client, mac
 	require.NoError(t, patchHelper.Patch(ctx, machine))
 }
 
+// blockMachineDeletion adds a hook to the machine which makes CAPI wait before deleting the infrastructure and the bootstrap config.
+func blockMachineDeletion(ctx context.Context, t *testing.T, c client.Client, machine *capiv1.Machine) {
+	t.Helper()
+
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(machine), machine))
+
+	patchHelper, err := patch.NewHelper(machine, c)
+	require.NoError(t, err)
+
+	if machine.Annotations == nil {
+		machine.Annotations = map[string]string{}
+	}
+
+	machine.Annotations[capiv1.PreTerminateDeleteHookAnnotationPrefix+"/integration-test"] = ""
+
+	require.NoError(t, patchHelper.Patch(ctx, machine))
+}
+
 // createTalosConfig creates a TalosConfig owned by the Machine.
 func createTalosConfig(ctx context.Context, t *testing.T, c client.Client, namespaceName string, spec bootstrapv1beta1.TalosConfigSpec) *bootstrapv1beta1.TalosConfig {
 	t.Helper()
