@@ -30,6 +30,7 @@ import (
 	capiv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util/conditions"
 	"sigs.k8s.io/cluster-api/util/patch"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestIntegration(t *testing.T) {
@@ -142,6 +143,63 @@ func TestIntegration(t *testing.T) {
 		waitForEndpointsClusterClientConfig(ctx, t, c, cluster, len(expectedEndpoints))
 
 		assertClusterClientConfig(ctx, t, c, cluster, expectedEndpoints...)
+	})
+
+	t.Run("DeletedMachineEndpoints", func(t *testing.T) {
+		t.Parallel()
+
+		namespaceName := setupTest(ctx, t, c)
+		cluster := createCluster(ctx, t, c, namespaceName, nil)
+
+		endpoints := []string{"10.5.0.2", "10.5.0.3", "10.5.0.4"}
+		machines := []*capiv1.Machine{}
+
+		for i := range endpoints {
+			machineType := talosmachine.TypeInit
+
+			if i > 0 {
+				machineType = talosmachine.TypeControlPlane
+			}
+
+			talosConfig := createTalosConfig(ctx, t, c, namespaceName, bootstrapv1beta1.TalosConfigSpec{
+				GenerateType: machineType.String(),
+				TalosVersion: TalosVersion,
+			})
+			machine := createMachine(ctx, t, c, cluster, talosConfig, true)
+			waitForReady(ctx, t, c, talosConfig)
+
+			// keep the machine and its TalosConfig around after the deletion is requested
+			blockMachineDeletion(ctx, t, c, machine)
+			patchMachineAddress(ctx, t, c, machine, endpoints[i])
+
+			machines = append(machines, machine)
+		}
+
+		waitForEndpointsClusterClientConfig(ctx, t, c, cluster, len(endpoints))
+		assertClusterClientConfig(ctx, t, c, cluster, endpoints...)
+
+		// endpoints of a machine being deleted should be removed
+		require.NoError(t, c.Delete(ctx, machines[2]))
+
+		waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+
+		waitForEndpointsClusterClientConfig(waitCtx, t, c, cluster, len(endpoints)-1)
+		assertClusterClientConfig(ctx, t, c, cluster, endpoints[:2]...)
+
+		// endpoints should be preserved when the whole cluster is being deleted
+		require.NoError(t, c.Delete(ctx, cluster))
+
+		for _, machine := range machines[:2] {
+			require.EventuallyWithT(t, func(collect *assert.CollectT) {
+				require.NoError(collect, c.Get(ctx, client.ObjectKeyFromObject(machine), machine))
+				assert.False(collect, machine.DeletionTimestamp.IsZero())
+			}, time.Minute, time.Second)
+		}
+
+		// give the controller time to reconcile the machine changes
+		sleepCtx(ctx, 5*time.Second)
+		assertClusterClientConfig(ctx, t, c, cluster, endpoints[:2]...)
 	})
 
 	t.Run("ClusterSpec", func(t *testing.T) {
